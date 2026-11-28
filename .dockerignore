@@ -1,0 +1,52 @@
+# Система контроля версий (самая частая причина сброса кэша)
+.git
+.gitignore
+.gitattributes
+
+# Настройки IDE и редакторов
+.idea
+.vscode
+*.swp
+*.swo
+*~
+
+# Артефакты сборки и бинарники
+bin/
+dist/
+build/
+tmp/
+*.exe
+*.dll
+*.so
+*.dylib
+service
+
+# Тесты, покрытие и отладка
+*.test
+*.out
+coverage.txt
+coverage.html
+__debug_bin*
+
+# Локальные конфиги, секреты и окружение
+.env
+.env.*
+*.local
+secrets/
+
+# Документация и CI/CD (не нужны для компиляции)
+README.md
+CHANGELOG.md
+LICENSE
+docs/
+.github/
+.gitlab-ci.yml
+
+# Файлы Docker
+Dockerfile*
+docker-compose*
+.dockerignore
+
+# Мусор операционных систем
+.DS_Store
+Thumbs.db
