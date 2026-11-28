@@ -3,9 +3,6 @@
 # --- ЭТАП 1: Базовый образ и зависимости (кэшируется навсегда) ---
 FROM golang:1.26-bookworm AS deps
 
-# Устанавливаем C-компилятор (нужен для CGO)
-# RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev && rm -rf /var/lib/apt/lists/*
-
 WORKDIR /app
 
 # Копируем ТОЛЬКО файлы зависимостей
