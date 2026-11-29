@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -71,6 +71,13 @@ func metricsMiddleware(next http.Handler) http.Handler {
 }
 
 func main() {
+	// Создаём JSON-логгер, который пишет в стандартный вывод контейнера (os.Stdout)
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
+		Level: slog.LevelInfo, // Минимальный уровень логов (Debug, Info, Warn, Error)
+	}))
+	// Делаем его логгером по умолчанию для всего приложения
+	slog.SetDefault(logger)
+
 	broker := os.Getenv("KAFKA_BROKERS")
 	topic := os.Getenv("KAFKA_TOPIC")
 
@@ -83,14 +90,17 @@ func main() {
 		"message.timeout.ms":         10000, // Сбрасывать неотправленные сообщения с ошибкой через 10 сек
 	})
 	if err != nil {
-		log.Fatalf("Failed to create producer: %v", err)
+		slog.Error("failed to create producer", slog.Any("error", err))
+		os.Exit(1)
 	}
 
 	// Фоновая обработка системных событий продюсера (ошибки, логи)
 	go func() {
 		for e := range p.Events() {
 			if err, ok := e.(kafka.Error); ok {
-				log.Printf("Kafka producer error: %v", err)
+				slog.Error("kafka producer error",
+					slog.Any("error", err),
+				)
 			}
 		}
 	}()
@@ -98,7 +108,7 @@ func main() {
 	defer func() {
 		unflushed := p.Flush(5000)
 		if unflushed > 0 {
-			log.Printf("Warning: %d messages were not delivered before shutdown", unflushed)
+			slog.Warn("messages were not delivered before shutdown", slog.Int("unflushed", unflushed))
 		}
 		p.Close()
 	}()
@@ -137,7 +147,7 @@ func main() {
 		if event.UserID == "" {
 			v7, err := uuid.NewV7()
 			if err != nil {
-				log.Printf("failed to generate uuid: %v", err)
+				slog.Error("failed to generate uuid", slog.Any("error", err))
 				http.Error(w, "internal server error", http.StatusInternalServerError)
 				return
 			}
@@ -149,7 +159,7 @@ func main() {
 		// Сериализуем в бинарный формат []byte
 		data, err := proto.Marshal(userEvent)
 		if err != nil {
-			log.Printf("failed to marshal protobuf: %v", err)
+			slog.Error("failed to marshal protobuf", slog.Any("error", err))
 			http.Error(w, "internal server error", http.StatusInternalServerError)
 			return
 		}
@@ -166,7 +176,7 @@ func main() {
 
 		if err != nil {
 			eventsPublished.WithLabelValues("error").Inc()
-			log.Printf("failed to write message to kafka: %v", err)
+			slog.Error("failed to write message to kafka", slog.Any("error", err))
 			http.Error(w, "failed to publish event", http.StatusInternalServerError)
 			return
 		}
@@ -177,25 +187,31 @@ func main() {
 			m := e.(*kafka.Message)
 			if m.TopicPartition.Error != nil {
 				eventsPublished.WithLabelValues("error").Inc()
-				log.Printf("Delivery failed: %v", m.TopicPartition.Error)
+				slog.Error("kafka delivery failed",
+					slog.String("event_id", userEvent.UserId),
+					slog.Any("error", m.TopicPartition.Error),
+				)
 				http.Error(w, "kafka delivery failed", http.StatusInternalServerError)
 				return
 			}
 		case <-time.After(10 * time.Second):
 			eventsPublished.WithLabelValues("error").Inc()
-			log.Println("Kafka delivery timeout")
+			slog.Error("kafka delivery timeout")
 			http.Error(w, "kafka delivery timeout", http.StatusGatewayTimeout)
 			return
 		}
 
 		eventsPublished.WithLabelValues("success").Inc()
 
-		log.Printf("Delivered event %s to %v", userEvent.UserId, topic)
+		slog.Info("event delivered",
+			slog.String("event_id", userEvent.UserId),
+			slog.String("topic", topic),
+		)
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusAccepted)
 		json.NewEncoder(w).Encode(map[string]string{
-			"status":   "queued",
+			"status":   "done",
 			"event_id": userEvent.UserId,
 		})
 	})
@@ -209,9 +225,10 @@ func main() {
 
 	// Graceful shutdown при остановке контейнера
 	go func() {
-		log.Println("Producer HTTP server started on :8080")
+		slog.Info("Producer HTTP server started on :8080")
 		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			log.Fatalf("HTTP server error: %v", err)
+			slog.Error("server error", slog.Any("error", err))
+			os.Exit(1)
 		}
 	}()
 
@@ -219,7 +236,7 @@ func main() {
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
 	<-stop
 
-	log.Println("Shutting down producer...")
+	slog.Info("Shutting down producer...")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	server.Shutdown(ctx)
