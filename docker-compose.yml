@@ -123,7 +123,7 @@ services:
       - "traefik.enable=true"
       - "traefik.http.routers.consumer.rule=PathPrefix(`/events`) && Method(`GET`)"
       - "traefik.http.routers.consumer.entrypoints=web"
-      - "traefik.http.routers.consumer.middlewares=jwt-auth@docker"
+      # - "traefik.http.routers.consumer.middlewares=jwt-auth@docker"
       - "traefik.http.services.consumer.loadbalancer.server.port=8082"
     restart: on-failure
 volumes:
