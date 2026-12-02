@@ -1,12 +1,24 @@
 services:
+  traefik:
+    image: traefik:v3.6 # или traefik:latest
+    command:
+      - "--providers.docker=true"
+      # по умолчанию Traefik не открывает наружу ни один контейнер, если явно не прописать в этом контейнере лейбл "traefik.enable=true".
+      - "--providers.docker.exposedbydefault=false"
+      # создаёт точку входа (слушающий порт) с именем web на внутреннем 80-м порту контейнера Traefik,
+      # на это имя (web) мы потом ссылаемся в лейблах сервисов (traefik.http.routers.auth.entrypoints=web)
+      - "--entrypoints.web.address=:80"
+    ports:
+      - "8088:80" # Вся система доступна на http://localhost:8088
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+
   postgres:
     image: postgres:16-alpine
     environment:
       POSTGRES_USER: user
       POSTGRES_PASSWORD: password
       POSTGRES_DB: app_db
-    ports:
-      - "5432:5432"
     volumes:
       - pg_data:/var/lib/postgresql/data
     healthcheck:
@@ -14,10 +26,11 @@ services:
       interval: 5s
       timeout: 5s
       retries: 5
+
   kafka:
     image: apache/kafka:3.7.0
-    ports:
-      - "9092:9092"
+    # ports:
+    #   - "9092:9092"
     environment:
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: 'broker,controller'
@@ -39,19 +52,55 @@ services:
       interval: 10s
       timeout: 10s
       retries: 5
+
+  auth-service:
+    build: ./auth-service
+    environment:
+      PORT: "8081"
+      JWT_SECRET: "local-dev-secret-key"
+      DATABASE_URL: "postgres://user:password@postgres:5432/app_db?sslmode=disable"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    labels:
+      # Когда traefik видит эти метки у запущенного контейнера через Docker-сокет, 
+      # он на лету настраивает маршрутизацию и правила безопасности
+      - "traefik.enable=true"
+      # Публичные маршруты: /auth/register, /auth/login, /auth/refresh
+      - "traefik.http.routers.auth.rule=PathPrefix(`/auth`)"
+      - "traefik.http.routers.auth.entrypoints=web"
+      # перед отправкой запроса в контейнер нужно пропустить его через фильтр strip-auth
+      # (strip-auth — это полностью произвольное имя)
+      - "traefik.http.routers.auth.middlewares=strip-auth"
+      - "traefik.http.services.auth.loadbalancer.server.port=8081"
+      # Обрезаем /auth перед передачей в Go
+      - "traefik.http.middlewares.strip-auth.stripprefix.prefixes=/auth"
+      # Определяем ForwardAuth middleware для защиты других роутов
+      - "traefik.http.middlewares.jwt-auth.forwardauth.address=http://auth-service:8081/verify"
+      - "traefik.http.middlewares.jwt-auth.forwardauth.trustForwardHeader=true"
+      - "traefik.http.middlewares.jwt-auth.forwardauth.authResponseHeaders=X-User"
+
   producer:
     build:
       context: .
       args:
         SERVICE_NAME: producer
-    ports:
-      - "8080:8080" # Если у продюсера есть HTTP API
+    # ports:
+    #   - "8080:8080"
     environment:
       KAFKA_BROKERS: kafka:9092
       KAFKA_TOPIC: events
     depends_on:
       kafka:
         condition: service_healthy
+    labels:
+    - "traefik.enable=true"
+    - "traefik.http.routers.producer.rule=PathPrefix(`/events`) && Method(`POST`)"
+    - "traefik.http.routers.producer.entrypoints=web"
+    # Суффикс @docker указывает Traefik на провайдер (источник конфигурации), 
+    # в котором был создан этот middleware, чтобы его можно было использовать в другом контейнере.
+    - "traefik.http.routers.producer.middlewares=jwt-auth@docker"
+    - "traefik.http.services.producer.loadbalancer.server.port=8080"
     restart: on-failure
 
   consumer:
@@ -59,8 +108,8 @@ services:
       context: .
       args:
         SERVICE_NAME: consumer
-    ports:
-      - "8082:8082" # Если у продюсера есть HTTP API
+    # ports:
+    #   - "8082:8082"
     environment:
       KAFKA_BROKERS: kafka:9092
       KAFKA_TOPIC: events
@@ -70,6 +119,12 @@ services:
         condition: service_healthy
       postgres:
         condition: service_healthy
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.consumer.rule=PathPrefix(`/events`) && Method(`GET`)"
+      - "traefik.http.routers.consumer.entrypoints=web"
+      - "traefik.http.routers.consumer.middlewares=jwt-auth@docker"
+      - "traefik.http.services.consumer.loadbalancer.server.port=8082"
     restart: on-failure
 volumes:
   pg_data:
